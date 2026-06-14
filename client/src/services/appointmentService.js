@@ -1,4 +1,15 @@
+/**
+ * SOLUTION (Frontend Problem 1): Appointment service helpers.
+ * getAll() is role-filtered on the server; filterByPatient() adds
+ * client-side defense-in-depth for dashboard display consistency.
+ */
 import api from './api';
+
+const getPatientId = (appointment) => {
+  const patient = appointment?.patient;
+  if (!patient) return null;
+  return String(patient._id || patient.id || patient);
+};
 
 export const appointmentService = {
   create: async (appointmentData) => {
@@ -9,6 +20,12 @@ export const appointmentService = {
   getAll: async () => {
     const response = await api.get('/appointments');
     return response.data;
+  },
+
+  filterByPatient: (appointments, patientId) => {
+    if (!patientId) return [];
+    const normalizedId = String(patientId);
+    return appointments.filter((appointment) => getPatientId(appointment) === normalizedId);
   },
 
   getById: async (id) => {
@@ -26,4 +43,3 @@ export const appointmentService = {
     return response.data;
   },
 };
-

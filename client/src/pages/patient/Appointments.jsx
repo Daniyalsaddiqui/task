@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+
+import { useEffect, useState, useMemo } from 'react';
 import { appointmentService } from '../../services/appointmentService';
 import { userService } from '../../services/userService';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/Card';
@@ -6,25 +7,92 @@ import { Button } from '../../components/Button';
 import { Input } from '../../components/Input';
 import { Label } from '../../components/Label';
 import { format } from 'date-fns';
-import { Calendar, Clock, User, X } from 'lucide-react';
+import { Calendar, Clock, User, X, CheckCircle2 } from 'lucide-react';
+
+const INITIAL_FORM = {
+  doctor: '',
+  appointmentDate: '',
+  appointmentTime: '',
+  reason: '',
+  symptoms: '',
+};
+
+const validateField = (name, value) => {
+  switch (name) {
+    case 'doctor':
+      if (!value) return 'Please select a doctor';
+      return '';
+
+    case 'appointmentDate': {
+      if (!value) return 'Date is required';
+      const selected = new Date(`${value}T00:00:00`);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (selected < today) return 'Date must be in the future';
+      return '';
+    }
+
+    case 'appointmentTime': {
+      if (!value) return 'Time is required';
+      const [hours, minutes] = value.split(':').map(Number);
+      const totalMinutes = hours * 60 + minutes;
+      const openMinutes = 9 * 60;
+      const closeMinutes = 17 * 60;
+      if (totalMinutes < openMinutes || totalMinutes >= closeMinutes) {
+        return 'Time must be during business hours (9 AM - 5 PM)';
+      }
+      return '';
+    }
+
+    case 'reason':
+      if (!value.trim()) return 'Reason is required';
+      if (value.trim().length < 10) return 'Reason must be at least 10 characters';
+      return '';
+
+    default:
+      return '';
+  }
+};
+
+const validateForm = (formData) => {
+  const fields = ['doctor', 'appointmentDate', 'appointmentTime', 'reason'];
+  return fields.reduce((errors, field) => {
+    const error = validateField(field, formData[field], formData);
+    if (error) errors[field] = error;
+    return errors;
+  }, {});
+};
+
+const fieldClassName = (hasError) =>
+  hasError
+    ? 'border-red-500 focus-visible:ring-red-500'
+    : '';
 
 export const Appointments = () => {
   const [appointments, setAppointments] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({
-    doctor: '',
-    appointmentDate: '',
-    appointmentTime: '',
-    reason: '',
-    symptoms: '',
-  });
+  const [formData, setFormData] = useState(INITIAL_FORM);
+  const [errors, setErrors] = useState({});
+  const [touched, setTouched] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [successMessage, setSuccessMessage] = useState('');
+
+  const isFormValid = useMemo(
+    () => Object.keys(validateForm(formData)).length === 0,
+    [formData]
+  );
 
   useEffect(() => {
     fetchAppointments();
     fetchDoctors();
   }, []);
+
+  useEffect(() => {
+    if (!showForm) return;
+    setErrors(validateForm(formData));
+  }, [formData, showForm]);
 
   const fetchAppointments = async () => {
     try {
@@ -46,21 +114,59 @@ export const Appointments = () => {
     }
   };
 
+  const handleFieldChange = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (touched[field]) {
+      setErrors((prev) => ({
+        ...prev,
+        [field]: validateField(field, value),
+      }));
+    }
+  };
+
+  const handleBlur = (field) => {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    setErrors((prev) => ({
+      ...prev,
+      [field]: validateField(field, formData[field]),
+    }));
+  };
+
+  const resetForm = () => {
+    setFormData(INITIAL_FORM);
+    setErrors({});
+    setTouched({});
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    const validationErrors = validateForm(formData);
+    setErrors(validationErrors);
+    setTouched({
+      doctor: true,
+      appointmentDate: true,
+      appointmentTime: true,
+      reason: true,
+    });
+
+    if (Object.keys(validationErrors).length > 0) return;
+
+    setSubmitting(true);
+    setSuccessMessage('');
+
     try {
       await appointmentService.create(formData);
       setShowForm(false);
-      setFormData({
-        doctor: '',
-        appointmentDate: '',
-        appointmentTime: '',
-        reason: '',
-        symptoms: '',
-      });
+      resetForm();
+      setSuccessMessage('Appointment booked successfully!');
       fetchAppointments();
+
+      setTimeout(() => setSuccessMessage(''), 5000);
     } catch (error) {
       alert(error.response?.data?.message || 'Failed to create appointment');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -106,22 +212,34 @@ export const Appointments = () => {
         </Button>
       </div>
 
+      {successMessage && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-md border border-green-200 bg-green-50 px-4 py-3 text-green-800"
+        >
+          <CheckCircle2 className="h-5 w-5 shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      )}
+
       {showForm && (
         <Card>
           <CardHeader>
             <CardTitle>Book New Appointment</CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="doctor">Doctor</Label>
                   <select
                     id="doctor"
-                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                    className={`flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ${fieldClassName(touched.doctor && errors.doctor)}`}
                     value={formData.doctor}
-                    onChange={(e) => setFormData({ ...formData, doctor: e.target.value })}
-                    required
+                    onChange={(e) => handleFieldChange('doctor', e.target.value)}
+                    onBlur={() => handleBlur('doctor')}
+                    aria-invalid={Boolean(touched.doctor && errors.doctor)}
+                    aria-describedby={errors.doctor ? 'doctor-error' : undefined}
                   >
                     <option value="">Select a doctor</option>
                     {doctors.map((doctor) => (
@@ -130,51 +248,89 @@ export const Appointments = () => {
                       </option>
                     ))}
                   </select>
+                  {touched.doctor && errors.doctor && (
+                    <p id="doctor-error" className="text-sm text-red-600">{errors.doctor}</p>
+                  )}
                 </div>
+
                 <div className="space-y-2">
                   <Label htmlFor="appointmentDate">Date</Label>
                   <Input
                     id="appointmentDate"
                     type="date"
                     value={formData.appointmentDate}
-                    onChange={(e) => setFormData({ ...formData, appointmentDate: e.target.value })}
-                    required
+                    onChange={(e) => handleFieldChange('appointmentDate', e.target.value)}
+                    onBlur={() => handleBlur('appointmentDate')}
                     min={new Date().toISOString().split('T')[0]}
+                    className={fieldClassName(touched.appointmentDate && errors.appointmentDate)}
+                    aria-invalid={Boolean(touched.appointmentDate && errors.appointmentDate)}
+                    aria-describedby={errors.appointmentDate ? 'date-error' : undefined}
                   />
+                  {touched.appointmentDate && errors.appointmentDate && (
+                    <p id="date-error" className="text-sm text-red-600">{errors.appointmentDate}</p>
+                  )}
                 </div>
+
                 <div className="space-y-2">
                   <Label htmlFor="appointmentTime">Time</Label>
                   <Input
                     id="appointmentTime"
                     type="time"
                     value={formData.appointmentTime}
-                    onChange={(e) => setFormData({ ...formData, appointmentTime: e.target.value })}
-                    required
+                    onChange={(e) => handleFieldChange('appointmentTime', e.target.value)}
+                    onBlur={() => handleBlur('appointmentTime')}
+                    min="09:00"
+                    max="16:59"
+                    className={fieldClassName(touched.appointmentTime && errors.appointmentTime)}
+                    aria-invalid={Boolean(touched.appointmentTime && errors.appointmentTime)}
+                    aria-describedby={errors.appointmentTime ? 'time-error' : undefined}
                   />
+                  {touched.appointmentTime && errors.appointmentTime && (
+                    <p id="time-error" className="text-sm text-red-600">{errors.appointmentTime}</p>
+                  )}
                 </div>
+
                 <div className="space-y-2">
                   <Label htmlFor="reason">Reason</Label>
                   <Input
                     id="reason"
                     value={formData.reason}
-                    onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
-                    placeholder="Brief reason for visit"
+                    onChange={(e) => handleFieldChange('reason', e.target.value)}
+                    onBlur={() => handleBlur('reason')}
+                    placeholder="Brief reason for visit (min. 10 characters)"
+                    className={fieldClassName(touched.reason && errors.reason)}
+                    aria-invalid={Boolean(touched.reason && errors.reason)}
+                    aria-describedby={errors.reason ? 'reason-error' : undefined}
                   />
+                  {touched.reason && errors.reason && (
+                    <p id="reason-error" className="text-sm text-red-600">{errors.reason}</p>
+                  )}
                 </div>
               </div>
+
               <div className="space-y-2">
                 <Label htmlFor="symptoms">Symptoms (Optional)</Label>
                 <textarea
                   id="symptoms"
                   className="flex min-h-[100px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                   value={formData.symptoms}
-                  onChange={(e) => setFormData({ ...formData, symptoms: e.target.value })}
+                  onChange={(e) => handleFieldChange('symptoms', e.target.value)}
                   placeholder="Describe your symptoms..."
                 />
               </div>
+
               <div className="flex space-x-2">
-                <Button type="submit">Book Appointment</Button>
-                <Button type="button" variant="outline" onClick={() => setShowForm(false)}>
+                <Button type="submit" disabled={!isFormValid || submitting}>
+                  {submitting ? 'Booking...' : 'Book Appointment'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setShowForm(false);
+                    resetForm();
+                  }}
+                >
                   Cancel
                 </Button>
               </div>
@@ -250,4 +406,3 @@ export const Appointments = () => {
     </div>
   );
 };
-

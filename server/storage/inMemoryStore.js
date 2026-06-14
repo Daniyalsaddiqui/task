@@ -262,7 +262,11 @@ const appointmentStore = {
     }
     
     if (query.status) {
-      result = result.filter(a => a.status === query.status);
+      if (query.status.$in) {
+        result = result.filter(a => query.status.$in.includes(a.status));
+      } else {
+        result = result.filter(a => a.status === query.status);
+      }
     }
     
     if (query.appointmentDate) {

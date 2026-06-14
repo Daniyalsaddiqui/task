@@ -1,4 +1,13 @@
-const { getUserModel, getAppointmentModel, getAIAnalysisModel, getReportModel } = require('../utils/modelHelper.js');
+
+const {
+  getUserModel,
+  getAppointmentModel,
+  getAIAnalysisModel,
+  getReportModel,
+  aggregateUserRoleCounts,
+  countInParallel,
+} = require('../utils/modelHelper.js');
+const { getCachedStats, setCachedStats } = require('../utils/statsCache.js');
 
 const getUsers = async (req, res, next) => {
   try {
@@ -123,73 +132,77 @@ const deleteUser = async (req, res, next) => {
   }
 };
 
-const getDashboardStats = async (req, res, next) => {
+const computeStats = async (userId, role) => {
+  const Appointment = getAppointmentModel();
+  const AIAnalysis = getAIAnalysisModel();
+
+  if (role === 'admin') {
+    const [userCounts, appointmentCounts] = await Promise.all([
+      aggregateUserRoleCounts(),
+      countInParallel({
+        totalAppointments: () => Appointment.countDocuments(),
+        totalAnalyses: () => AIAnalysis.countDocuments(),
+        pendingAppointments: () => Appointment.countDocuments({ status: 'pending' }),
+      }),
+    ]);
+
+    return {
+      ...userCounts,
+      ...appointmentCounts,
+    };
+  }
+
+  if (role === 'doctor') {
+    const [counts, myPatients] = await Promise.all([
+      countInParallel({
+        myAppointments: () => Appointment.countDocuments({ doctor: userId }),
+        pendingAppointments: () => Appointment.countDocuments({ doctor: userId, status: 'pending' }),
+        completedAppointments: () => Appointment.countDocuments({ doctor: userId, status: 'completed' }),
+        myAnalyses: () => AIAnalysis.countDocuments({ doctor: userId }),
+      }),
+      Appointment.distinct('patient', { doctor: userId }),
+    ]);
+
+    return {
+      ...counts,
+      totalPatients: myPatients.length,
+    };
+  }
+
+  const Report = getReportModel();
+
+  return countInParallel({
+    myAppointments: () => Appointment.countDocuments({ patient: userId }),
+    upcomingAppointments: () => Appointment.countDocuments({
+      patient: userId,
+      status: { $in: ['pending', 'confirmed'] },
+      appointmentDate: { $gte: new Date() },
+    }),
+    myReports: () => Report.countDocuments({ patient: userId }),
+    myAnalyses: () => AIAnalysis.countDocuments({ patient: userId }),
+  });
+};
+
+const getStats = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const role = req.user.role;
 
-    let stats = {};
-
-    const User = getUserModel();
-    const Appointment = getAppointmentModel();
-    const AIAnalysis = getAIAnalysisModel();
-    
-    if (role === 'admin') {
-      const totalUsers = await User.countDocuments();
-      const totalPatients = await User.countDocuments({ role: 'patient' });
-      const totalDoctors = await User.countDocuments({ role: 'doctor' });
-      const totalAppointments = await Appointment.countDocuments();
-      const totalAnalyses = await AIAnalysis.countDocuments();
-      const pendingAppointments = await Appointment.countDocuments({ status: 'pending' });
-
-      stats = {
-        totalUsers,
-        totalPatients,
-        totalDoctors,
-        totalAppointments,
-        totalAnalyses,
-        pendingAppointments
-      };
-    } else if (role === 'doctor') {
-      const Appointment = getAppointmentModel();
-      const AIAnalysis = getAIAnalysisModel();
-      const myAppointments = await Appointment.countDocuments({ doctor: userId });
-      const pendingAppointments = await Appointment.countDocuments({ doctor: userId, status: 'pending' });
-      const completedAppointments = await Appointment.countDocuments({ doctor: userId, status: 'completed' });
-      const myAnalyses = await AIAnalysis.countDocuments({ doctor: userId });
-      const myPatients = await Appointment.distinct('patient', { doctor: userId });
-
-      stats = {
-        myAppointments,
-        pendingAppointments,
-        completedAppointments,
-        myAnalyses,
-        totalPatients: myPatients.length
-      };
-    } else if (role === 'patient') {
-      const Appointment = getAppointmentModel();
-      const Report = getReportModel();
-      const AIAnalysis = getAIAnalysisModel();
-      const myAppointments = await Appointment.countDocuments({ patient: userId });
-      const upcomingAppointments = await Appointment.countDocuments({ 
-        patient: userId, 
-        status: { $in: ['pending', 'confirmed'] },
-        appointmentDate: { $gte: new Date() }
+    const cached = getCachedStats(userId, role);
+    if (cached) {
+      return res.json({
+        success: true,
+        stats: cached,
+        cached: true,
       });
-      const myReports = await Report.countDocuments({ patient: userId });
-      const myAnalyses = await AIAnalysis.countDocuments({ patient: userId });
-
-      stats = {
-        myAppointments,
-        upcomingAppointments,
-        myReports,
-        myAnalyses
-      };
     }
+
+    const stats = await computeStats(userId, role);
+    setCachedStats(userId, role, stats);
 
     res.json({
       success: true,
-      stats
+      stats,
     });
   } catch (error) {
     next(error);
@@ -236,6 +249,7 @@ module.exports = {
   getUserById,
   updateUser,
   deleteUser,
-  getDashboardStats,
-  getHealthTrends
+  getStats,
+  getDashboardStats: getStats,
+  getHealthTrends,
 };

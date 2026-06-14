@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { getUserModel, findUserWithPassword } = require('../utils/modelHelper.js');
+const { clearStatsCache } = require('../utils/statsCache.js');
 const bcrypt = require('bcryptjs');
 
 const generateToken = (id) => {
@@ -49,6 +50,9 @@ const register = async (req, res, next) => {
     }
 
     const token = generateToken(user._id);
+
+    // Invalidate cached admin stats after a new user is created
+    clearStatsCache();
 
     res.status(201).json({
       success: true,

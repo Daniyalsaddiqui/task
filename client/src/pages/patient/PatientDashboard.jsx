@@ -1,4 +1,15 @@
-import { useEffect, useState } from 'react';
+/**
+ * SOLUTION (Frontend Problem 1): Patient dashboard appointment filtering fix.
+ *
+ * Bug: Recent appointments and stats were derived from the full appointments
+ * list without scoping to the logged-in patient.
+ *
+ * Fix:
+ * 1. Resolve the current user ID (handles both id and _id from auth)
+ * 2. Filter appointments/analyses client-side before rendering
+ * 3. Re-fetch when user context is available (useEffect depends on user)
+ */
+import { useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { userService } from '../../services/userService';
@@ -6,9 +17,18 @@ import { appointmentService } from '../../services/appointmentService';
 import { aiService } from '../../services/aiService';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/Card';
 import { Button } from '../../components/Button';
-import { Calendar, Activity, FileText, Stethoscope, TrendingUp, Clock, User } from 'lucide-react';
+import { Calendar, Activity, FileText, Stethoscope, TrendingUp, User } from 'lucide-react';
 import { format } from 'date-fns';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+
+const getCurrentUserId = (user) => String(user?.id || user?._id || '');
+
+const belongsToPatient = (record, patientId) => {
+  if (!patientId) return false;
+  const owner = record?.patient;
+  const ownerId = owner?._id || owner?.id || owner;
+  return String(ownerId) === patientId;
+};
 
 export const PatientDashboard = () => {
   const { user } = useAuth();
@@ -18,8 +38,14 @@ export const PatientDashboard = () => {
   const [trends, setTrends] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  const patientId = useMemo(() => getCurrentUserId(user), [user]);
+
   useEffect(() => {
+    if (!patientId) return;
+
     const fetchData = async () => {
+      setLoading(true);
+
       try {
         const [statsResponse, appointmentsResponse, analysesResponse, trendsResponse] = await Promise.all([
           userService.getStats(),
@@ -27,11 +53,20 @@ export const PatientDashboard = () => {
           aiService.getAll().catch(() => ({ analyses: [] })),
           userService.getTrends().catch(() => ({ trends: [] })),
         ]);
+
         setStats(statsResponse.stats);
-        const appointments = appointmentsResponse.appointments || [];
-        setRecentAppointments(appointments.slice(0, 3));
-        const analyses = analysesResponse.analyses || [];
-        setRecentAnalyses(analyses.slice(0, 3));
+
+        const myAppointments = appointmentService
+          .filterByPatient(appointmentsResponse.appointments || [], patientId)
+          .sort((a, b) => new Date(b.appointmentDate) - new Date(a.appointmentDate));
+
+        setRecentAppointments(myAppointments.slice(0, 3));
+
+        const myAnalyses = (analysesResponse.analyses || [])
+          .filter((analysis) => belongsToPatient(analysis, patientId))
+          .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+        setRecentAnalyses(myAnalyses.slice(0, 3));
         setTrends(trendsResponse.trends || []);
       } catch (error) {
         console.error('Failed to fetch data:', error);
@@ -41,7 +76,7 @@ export const PatientDashboard = () => {
     };
 
     fetchData();
-  }, []);
+  }, [patientId]);
 
   if (loading) {
     return <div className="text-center py-12">Loading...</div>;
@@ -257,4 +292,3 @@ export const PatientDashboard = () => {
     </div>
   );
 };
-
